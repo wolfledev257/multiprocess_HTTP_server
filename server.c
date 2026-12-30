@@ -6,12 +6,17 @@
 #include<netinet/in.h> //struct sockaddr_in, htons(), htonl(), INADDR_ANY
 
 //headers for accepting the port number from command line
-#include<limits.h> //INT_MIN and INT_MAX
 #include<errno.h> //errno and ERANGE
 //--------------------------
- 
+
+//helper function signatures
+static void handle_client(int clientfd);
+static int parse_request(char* , char* , char* , char*);
+static int resolve_safe_path(const char* , char* , size_t );
+//----------------------------
+
 int main(int argc, char *argv[]){
-    //1. Cleanly verifying and accepting command line values
+    //Cleanly verifying and accepting command line values
     if(argc != 2){
         fprintf(stderr, "Usage: %s <portnumber>\n", argv[0]);
         return 1;
@@ -25,7 +30,6 @@ int main(int argc, char *argv[]){
     printf("Port chosen: %d\n", (int)port);
     errno = 0;
     //--------------------------------------------------
-
     //2. Socket creation
     int opt = 1;
     int sockfd = socket(PF_INET, SOCK_STREAM, 0);
@@ -61,7 +65,6 @@ int main(int argc, char *argv[]){
     }
     printf("Listening on port %d.\n", (int)port);
     int clientfd;
-    const char *response = "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: 47\r\n\r\n<html><body><h1>Hello World!</h1></body></html>";
     while(1){
         clientfd = accept(sockfd, NULL, NULL);
         if(clientfd == -1){
@@ -69,25 +72,74 @@ int main(int argc, char *argv[]){
             continue;
         }
         printf("Client connected! (client_fd = %d)\n", clientfd);
-        char buffer[4096];
-        ssize_t n = read(clientfd, buffer, sizeof(buffer)-1);
-        if(n < 0) {
-            perror("read");
-            close(clientfd);
-            continue;
-        }
-        else if(n == 0){
-            printf("Client disconnected.\n");
-            close(clientfd);
-            continue;
-        }
-        buffer[n] = '\0';
-        write(1,"The request received from client:\n",34);
-        write(1,buffer,n);
-        if(write(clientfd,response,strlen(response)) == -1) perror("write");
+        handle_client(clientfd);
         close(clientfd);
     }    
     //-------------------------------------------------
     close(sockfd);
+    return 0;
+}
+
+static void handle_client(int clientfd){
+    char buffer[1024], method[16], path[256], version[16], filepath[512];
+    const char *response = "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: 47\r\n\r\n<html><body><h1>Hello World!</h1></body></html>";
+    ssize_t n = read(clientfd, buffer, sizeof(buffer)-1);
+    if(n < 0) {
+        perror("read");
+        return;
+    }
+    else if(n == 0){
+        printf("Client disconnected.\n");
+        return;
+    }
+    buffer[n] = '\0';
+    printf("The request received from client:\n%s", buffer);
+    printf("============================\n");
+    //parsing request line into method, path and version
+    if(parse_request(buffer, method, path, version) < 0){
+        return;
+    }
+    printf("Method: %s,\tPath: %s,\tVersion: %s\n", method, path, version);
+    printf("============================\n");
+    //--------------------------------------------
+    //preventing path traversal and finding safe path
+    if(strcmp(method, "GET")){
+    response = "HTTP/1.0 405 Method Not Allowed\r\nContent-Type: text/plain\r\nContent-Length: 18\r\n\r\nMethod Not Allowed";
+    if(write(clientfd,response,strlen(response)) == -1) perror("write");
+    return;
+    }
+    if(resolve_safe_path(path, filepath, sizeof(filepath)) < 0){
+        fprintf(stderr, "Safe path could not be extracted.\n");
+        response = "HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n\r\nNot Found";
+        if(write(clientfd,response,strlen(response)) == -1) perror("write");
+        return;
+    }
+    printf("Resolved path: %s\n", filepath);
+    //------------------------
+    if(write(clientfd,response,strlen(response)) == -1) perror("write");
+    return;
+}
+
+static int parse_request(char* buffer, char* method, char* path, char* version){
+    char* line_end = strstr(buffer, "\r\n");
+    if(line_end == NULL){
+        fprintf(stderr, "The request line is incomplete or malformed. Rejected.\n");
+        return -1;
+    }
+    *line_end = '\0';
+    if(sscanf(buffer,"%15s %255s %15s", method, path, version)!=3){
+        fprintf(stderr, "Method, path and version could not be extracted.\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int resolve_safe_path(const char* raw_path, char* output_path, size_t output_path_size){
+    if(raw_path[0] != '/' || strstr(raw_path, "..") != NULL){
+        return -1;
+    }
+    if(strcmp(raw_path,"/") == 0) raw_path = "/index.html";
+    int actualBytes = snprintf(output_path, output_path_size, "./public%s", raw_path);
+    if(actualBytes < 0 || (size_t)actualBytes >= output_path_size) return -1;
     return 0;
 }
